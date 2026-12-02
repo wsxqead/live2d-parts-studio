@@ -1,0 +1,35 @@
+# per-machine config
+local.json
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node
+node_modules/
+
+# model weights
+models/
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.onnx
+
+# workspace data: originals, masks, parts, previews, PSD, benchmarks
+workspace/**
+!workspace/
+!workspace/*/
+!workspace/*/*/
+!workspace/**/.gitkeep
+*.psd
+
+# temp
+*.tmp
+.cache/
+
+# relocate_workspace.py backups
+workspace.__old_*/

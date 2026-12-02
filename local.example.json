@@ -1,0 +1,4 @@
+{
+  "python": "backend/.venv/Scripts/python.exe",
+  "models_dir": "models"
+}

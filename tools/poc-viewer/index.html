@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parts PoC Viewer</title>
+<style>
+  :root { --bg:#1d1f23; --panel:#26292e; --line:#3a3e45; --fg:#e6e6e6; --dim:#9aa0a8; --acc:#4da3ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.4 system-ui, "Malgun Gothic", sans-serif; display:grid; grid-template-columns: 410px 1fr; height:100vh; overflow:hidden; }
+  aside { background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:10px; }
+  h3 { margin:14px 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--dim); }
+  select, button, input[type=text] { background:#30343a; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:4px 7px; font:inherit; }
+  button.on { background:var(--acc); color:#000; border-color:var(--acc); }
+  button:hover { border-color:var(--acc); }
+  .row { display:flex; gap:5px; flex-wrap:wrap; align-items:center; margin:4px 0; }
+  .parts label { display:flex; gap:6px; align-items:center; padding:2px 0; }
+  .parts .st { font-size:11px; color:var(--dim); margin-left:auto; }
+  .sw { width:10px; height:10px; border-radius:2px; flex:none; }
+  table { border-collapse:collapse; width:100%; font-size:11px; }
+  td, th { border-bottom:1px solid var(--line); padding:3px 4px; text-align:right; }
+  td:first-child, th:first-child { text-align:left; }
+  main { position:relative; overflow:hidden; }
+  canvas { display:block; width:100%; height:100%; }
+  #hud { position:absolute; left:8px; bottom:8px; background:#000a; padding:4px 8px; border-radius:4px; font:12px monospace; pointer-events:none; }
+  #msg { position:absolute; right:8px; top:8px; background:#000c; padding:6px 10px; border-radius:4px; max-width:50%; white-space:pre-wrap; display:none; }
+  .cands button { min-width:70px; }
+  small { color:var(--dim); }
+</style>
+</head>
+<body>
+<aside>
+  <div class="row"><select id="char"></select><button id="fitBtn">맞춤</button><button id="z100">1:1</button></div>
+  <div id="imgInfo"><small></small></div>
+
+  <h3>표시</h3>
+  <div class="row">배경
+    <button data-bg="checker" class="on">체크</button><button data-bg="white">흰색</button><button data-bg="black">검정</button></div>
+  <div class="row">
+    <label><input type="checkbox" id="showOrig" checked> 원본</label>
+    <label><input type="checkbox" id="showMask" checked> 마스크</label>
+    <label><input type="checkbox" id="showParts"> 파츠 합성</label>
+  </div>
+  <div class="row">원본 투명도 <input type="range" id="origAlpha" min="0" max="100" value="100"></div>
+
+  <h3>결과 소스 / 모델 비교</h3>
+  <div class="row"><select id="runA"></select></div>
+  <div class="row">비교 <select id="runB"><option value="">(없음)</option></select></div>
+  <div class="row"><small>비교 시 선택 파츠: A=빨강, B=파랑, 겹침=보라</small></div>
+  <div id="benchTbl"></div>
+
+  <h3>파츠 <small>(체크: 표시 / 클릭: 선택 / 파츠 합성 상태에서 드래그로 이동)</small></h3>
+  <div class="row"><button id="allOn">전체</button><button id="allOff">해제</button><button id="solo">선택 단독</button><button id="resetMove">원위치</button></div>
+  <div class="row"><label><input type="checkbox" id="useRestored"> 복원본 사용</label>
+    <label><input type="checkbox" id="showGen"> 생성 영역 표시</label>
+    <label><input type="checkbox" id="showGap"> 빈 공간 강조</label></div>
+  <div class="row">선택 파츠 회전 <input type="range" id="rot" min="-20" max="20" step="0.5" value="0"> <span id="rotV">0°</span>
+    <select id="pivot"><option value="center">중심</option><option value="top">위쪽</option></select></div>
+  <div class="row"><small>이동: "파츠 합성" 켠 뒤 파츠 선택 → Shift+드래그. 마젠타 = 원래 보이던 곳이 비어버린 영역. 생성 영역 = 노란 테두리(원본에 없던 새 픽셀)</small></div>
+  <div class="row"><small>내보낸 파츠 모드: 최종(배타 할당) 마스크 표시, <span style="color:#ff3030">빨강 = 미배정(_unassigned)</span>, 등급 A~D = Claude 육안 평가(미확정)</small></div>
+  <div id="parts" class="parts"></div>
+  <div id="partMeta"><small></small></div>
+
+  <h3>클릭 분할</h3>
+  <div class="row">
+    <button data-tool="pan" class="on">이동</button><button data-tool="pos">+점</button>
+    <button data-tool="neg">−점</button><button data-tool="box">박스</button>
+  </div>
+  <div class="row"><select id="model"></select><select id="device"><option>auto</option><option>cuda</option><option>cpu</option></select>
+    <label><input type="checkbox" id="crop"> 박스 크롭</label></div>
+  <div class="row"><button id="segBtn">마스크 생성</button><button id="clearPts">좌표 초기화</button></div>
+  <div class="row cands" id="cands"></div>
+  <div class="row"><input type="text" id="saveId" placeholder="part_id (예: hair_front)" size="16"><button id="saveBtn">파츠 저장</button></div>
+  <div id="segInfo"><small></small></div>
+</aside>
+<main>
+  <canvas id="cv"></canvas>
+  <div id="hud"></div>
+  <div id="msg"></div>
+</main>
+<script type="module">
+import { toImage, toScreen, zoomAt, fit } from './coords.js';
+
+const $ = (s) => document.querySelector(s);
+const cv = $('#cv'), ctx = cv.getContext('2d');
+const PALETTE = ['#ff4d6d','#4dabf7','#51cf66','#fcc419','#cc5de8','#ff922b','#20c997','#f06595','#94d82d','#748ffc','#ffa8a8','#66d9e8','#e599f7','#ffe066','#8ce99a','#a5d8ff','#ffc078','#b197fc','#63e6be','#ff8787'];
+const S = { data:null, ch:null, img:null, W:0, H:0, v:{scale:1,ox:0,oy:0}, bg:'checker', tool:'pan',
+  parts:[], partImgs:{}, maskCache:{}, visible:new Set(), sel:null, offsets:{},
+  pos:[], neg:[], box:null, cands:[], candIdx:0, candCanvas:null, drag:null };
+
+function msg(t, ms=4000) { const m=$('#msg'); m.textContent=t; m.style.display='block'; clearTimeout(msg.t); msg.t=setTimeout(()=>m.style.display='none', ms); }
+const loadImg = (src) => new Promise((ok, err) => { const i = new Image(); i.onload=()=>ok(i); i.onerror=()=>err(new Error('load '+src)); i.src = src; });
+
+function tint(img, color, alpha=0.45) {
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+  const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+  const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
+  const [r,g,b] = [1,3,5].map(i => parseInt(color.slice(i, i+2), 16));
+  const a = Math.round(alpha*255);
+  for (let i = 0; i < p.length; i += 4) {
+    if (p[i] > 127) { p[i]=r; p[i+1]=g; p[i+2]=b; p[i+3]=a; } else p[i+3]=0; }
+  x.putImageData(d, 0, 0); return c;
+}
+async function maskCanvas(url, color) {
+  const k = url + color; if (!S.maskCache[k]) S.maskCache[k] = tint(await loadImg(url), color); return S.maskCache[k];
+}
+
+async function init() {
+  const r = await (await fetch('/api/characters')).json();
+  S.data = r;
+  $('#char').innerHTML = r.characters.map(c => `<option value="${c.id}" ${c.original?'':'disabled'}>${c.label || c.id}${c.original?'':' (원본 없음)'}</option>`).join('');
+  $('#model').innerHTML = r.models.map(m => `<option>${m}</option>`).join('');
+  // URL presets for quick checks, e.g. ?char=hukseol_up3x_sel&parts=1&restored=1&gap=1&mask=0&move=hair_front:0:-40
+  const q = new URLSearchParams(location.search);
+  for (const [k, id] of [['parts', '#showParts'], ['restored', '#useRestored'], ['gap', '#showGap'], ['gen', '#showGen'], ['mask', '#showMask'], ['orig', '#showOrig']])
+    if (q.has(k)) $(id).checked = q.get(k) === '1';
+  if (q.get('move')) for (const mv of q.get('move').split(',')) { const [id, dx, dy, rot] = mv.split(':'); S.offsets[id] = { x: +dx, y: +dy }; S.rot[id] = +(rot || 0); }
+  const first = r.characters.find(c => c.id === q.get('char')) || r.characters.find(c => c.original);
+  if (!first) { msg('workspace/<캐릭터>/original 에 원본 PNG가 없습니다.', 1e9); return; }
+  $('#char').value = first.id; await selectChar(first.id);
+}
+
+async function selectChar(id) {
+  const c = S.data.characters.find(x => x.id === id); S.ch = c;
+  S.img = await loadImg('/' + c.original); S.W = S.img.width; S.H = S.img.height;
+  const i = c.info;
+  $('#imgInfo small').textContent = `${i.file} · ${i.width}×${i.height} · ${i.mode}${i.has_alpha?' (알파)':''} · ${(i.bytes/1048576).toFixed(2)}MB · sha256 ${i.sha256.slice(0,12)}…`;
+  const runs = ['parts', ...c.runs];
+  $('#runA').innerHTML = runs.map(r => `<option value="${r}">${r==='parts'?'내보낸 파츠 (parts/)':r}</option>`).join('');
+  $('#runB').innerHTML = '<option value="">(없음)</option>' + c.runs.map(r => `<option>${r}</option>`).join('');
+  renderBench(c.benchmark);
+  S.maskCache = {}; S.partImgs = {}; origAlpha = null; if (selectChar.done) { S.offsets = {}; S.rot = {}; } selectChar.done = true; clearPts();
+  await buildParts(); doFit();
+}
+
+function renderBench(b) {
+  if (!b || !b.length) { $('#benchTbl').innerHTML = '<small>벤치마크 결과 없음</small>'; return; }
+  const f = (x, d=2) => x==null ? '–' : (+x).toFixed(d);
+  $('#benchTbl').innerHTML = `<table><tr><th>모델/장치</th><th>로드s</th><th>임베딩s</th><th>첫마스크s</th><th>수정s</th><th>GPU MiB</th><th>RAM MiB</th></tr>` +
+    b.map(r => r.ok ? `<tr><td>${r.run || r.model}<br><small>${r.device_resolved}</small></td><td>${f(r.load_s)}</td><td>${f(r.embed_full_s)}</td><td>${f(r.first_mask_mean_s,3)}</td><td>${f(r.refine_mask_mean_s,3)}</td><td>${f(r.gpu_peak_alloc_mib,0)}</td><td>${f(r.rss_peak_mib,0)}</td></tr>`
+      : `<tr><td>${r.model}/${r.device}</td><td colspan="6" style="color:#ff6b6b">실패</td></tr>`).join('') + '</table>';
+}
+
+async function buildParts() {
+  const run = $('#runA').value, c = S.ch;
+  const ids = (c.prompts?.parts || []).map(p => ({ id: p.id, name: p.name }));
+  if (run === 'parts') S.parts = c.parts.map(m => ({ id: m.part_id, name: m.part_name, meta: m }));
+  else S.parts = ids.map(p => ({ ...p, meta: c.parts.find(m => m.part_id === p.id) }));
+  if (!S.visible.size || ![...S.visible].some(v => S.parts.find(p => p.id === v)))
+    S.visible = new Set(S.parts.filter(p => p.meta?.in_psd !== false || p.id === '_unassigned').map(p => p.id)); // eval-only parts (hair_all) start hidden
+  $('#parts').innerHTML = S.parts.map((p, i) => `<label data-id="${p.id}"><input type="checkbox" ${S.visible.has(p.id)?'checked':''}><span class="sw" style="background:${colorOf(p, i)}"></span>${p.name} <small>${p.id}</small><span class="st">${p.meta?.grade ? '<b>' + p.meta.grade + '</b> ' : ''}${p.meta?.validation_status ?? ''}</span></label>`).join('') || '<small>파츠 없음</small>';
+  $('#parts').querySelectorAll('label').forEach(l => {
+    l.querySelector('input').onchange = (e) => { e.target.checked ? S.visible.add(l.dataset.id) : S.visible.delete(l.dataset.id); draw(); };
+    l.onclick = (e) => { if (e.target.tagName !== 'INPUT') { S.sel = l.dataset.id; showMeta(); draw(); } };
+  });
+  draw();
+}
+
+function showMeta() {
+  const p = S.parts.find(x => x.id === S.sel); const m = p?.meta;
+  $('#rot').value = S.rot[S.sel] || 0; $('#rotV').textContent = (S.rot[S.sel] || 0) + '°';
+  $('#pivot').value = S.pivot[S.sel] || 'center';
+  $('#partMeta small').innerHTML = !m ? (p ? `${p.id}: 내보낸 메타데이터 없음` : '') :
+    `<b>${m.part_name}</b> bbox ${m.bbox?`${m.bbox.x},${m.bbox.y} ${m.bbox.width}×${m.bbox.height}`:'없음'} · ${m.visible_pixels.toLocaleString()} px<br>` +
+    `모델 ${m.model.name} (${m.model.device}) · 상태 <b>${m.validation_status}</b> · 수동 복원 필요 ${m.needs_manual_restoration?'예':'아니오'}<br>${m.notes||''}`;
+}
+
+const maskUrl = (run, id) => {
+  if (run !== 'parts') return `/workspace/${S.ch.id}/benchmarks/${run}/${id}.mask.png`;
+  const f = S.parts.find(p => p.id === id)?.meta?.files;   // final (exclusive) mask if present
+  return '/' + (f?.refined_mask || f?.mask || `workspace/${S.ch.id}/masks/${id}.mask.png`);
+};
+const colorOf = (p, i) => p.id === '_unassigned' ? '#ff0000' : PALETTE[i % PALETTE.length];
+const restOf = (id) => S.ch?.restoration?.parts?.[id];
+const partUrl = (id) => {
+  const r = restOf(id);
+  if ($('#useRestored').checked && r) return '/' + r.file;
+  const m = S.parts.find(p => p.id === id)?.meta; return m ? '/' + m.files.part : null;
+};
+S.rot = {}; S.pivot = {};
+function partXform(id, img) {   // returns {o, rot, px, py} in image px
+  const o = S.offsets[id] || {x:0, y:0}, rot = S.rot[id] || 0;
+  const b = S.parts.find(p => p.id === id)?.meta?.bbox || {x:0, y:0, width: img.width, height: img.height};
+  const px = b.x + b.width / 2, py = S.pivot[id] === 'top' ? b.y : b.y + b.height / 2;
+  return { o, rot, px, py };
+}
+function drawPart(c, id, im) {
+  const t = partXform(id, im);
+  c.save(); c.translate(t.px + t.o.x, t.py + t.o.y); c.rotate(t.rot * Math.PI / 180); c.translate(-t.px, -t.py);
+  c.drawImage(im, 0, 0); c.restore();
+}
+let origAlpha = null, gapCanvas = null;
+function computeGap(partLayers) {   // magenta where original was visible but the moved composite is empty
+  const k = Math.min(1, 1400 / Math.max(S.W, S.H)), w = Math.round(S.W * k), h = Math.round(S.H * k);
+  const oc = document.createElement('canvas'); oc.width = w; oc.height = h; const x = oc.getContext('2d');
+  if (!origAlpha || origAlpha.w !== w) { x.drawImage(S.img, 0, 0, w, h); origAlpha = { w, d: x.getImageData(0, 0, w, h).data }; x.clearRect(0, 0, w, h); }
+  x.setTransform(k, 0, 0, k, 0, 0);
+  for (const [id, im] of partLayers) drawPart(x, id, im);
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  const d = x.getImageData(0, 0, w, h), p = d.data, oa = origAlpha.d;
+  let n = 0;
+  for (let i = 0; i < p.length; i += 4) {
+    if (oa[i + 3] >= 128 && p[i + 3] < 64) { p[i] = 255; p[i + 1] = 0; p[i + 2] = 255; p[i + 3] = 255; n++; } else p[i + 3] = 0;
+  }
+  x.putImageData(d, 0, 0);
+  gapCanvas = { c: oc, k, n };
+}
+
+let drawing = false, again = false;
+async function draw() {
+  if (drawing) { again = true; return; } drawing = true;
+  try { await drawNow(); } catch (e) { msg(String(e)); }
+  drawing = false; if (again) { again = false; draw(); }
+}
+async function drawNow() {
+  const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w*dpr || cv.height !== h*dpr) { cv.width = w*dpr; cv.height = h*dpr; }
+  // prepare async layers first, then paint synchronously (no flicker)
+  const run = $('#runA').value, runB = $('#runB').value;
+  const layers = [];
+  if (S.img && $('#showMask').checked) {
+    if (runB && S.sel) {
+      layers.push(await maskCanvas(maskUrl(run, S.sel), '#ff3030').catch(()=>null));
+      layers.push(await maskCanvas(maskUrl(runB, S.sel), '#3070ff').catch(()=>null));
+    } else for (const [i, p] of S.parts.entries()) if (S.visible.has(p.id))
+      layers.push(await maskCanvas(maskUrl(run, p.id), colorOf(p, i)).catch(()=>null));
+  }
+  const partLayers = [];
+  if (S.img && $('#showParts').checked) for (const p of [...S.parts].reverse()) if (S.visible.has(p.id)) {
+    const u = partUrl(p.id); if (!u) continue;
+    S.partImgs[u] ??= await loadImg(u).catch(()=>null); if (S.partImgs[u]) partLayers.push([p.id, S.partImgs[u]]);
+  }
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  if (S.bg === 'checker') { const s = 12; for (let y = 0; y < h; y += s) for (let x = 0; x < w; x += s) { ctx.fillStyle = ((x+y)/s)%2 ? '#999' : '#ccc'; ctx.fillRect(x,y,s,s); } }
+  else { ctx.fillStyle = S.bg === 'white' ? '#fff' : '#000'; ctx.fillRect(0,0,w,h); }
+  if (!S.img) return;
+  const v = S.v;
+  ctx.setTransform(dpr*v.scale, 0, 0, dpr*v.scale, dpr*v.ox, dpr*v.oy);
+  ctx.imageSmoothingEnabled = v.scale < 1;
+  if ($('#showOrig').checked) { ctx.globalAlpha = $('#origAlpha').value/100; ctx.drawImage(S.img, 0, 0); ctx.globalAlpha = 1; }
+  for (const [id, im] of partLayers) drawPart(ctx, id, im);
+  for (const l of layers) if (l) ctx.drawImage(l, 0, 0);
+  if ($('#showGen').checked && $('#useRestored').checked && $('#showParts').checked)
+    for (const [id, im] of partLayers) { const r = restOf(id); if (!r?.generated_mask) continue;
+      const g = await maskCanvas('/' + r.generated_mask, '#ffd400').catch(() => null); if (g) drawPart(ctx, id, g); }
+  if ($('#showGap').checked && $('#showParts').checked) {
+    computeGap(partLayers.filter(([id]) => S.visible.has(id)));
+    ctx.drawImage(gapCanvas.c, 0, 0, S.W, S.H);
+    $('#segInfo small').textContent = `빈 공간(마젠타): 약 ${Math.round(gapCanvas.n / gapCanvas.k / gapCanvas.k).toLocaleString()} px`;
+  }
+  if (S.candCanvas) ctx.drawImage(S.candCanvas, 0, 0);
+  // selected part outline (bbox)
+  const m = S.parts.find(p => p.id === S.sel)?.meta;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  if (m?.bbox) { const a = toScreen(v, m.bbox.x, m.bbox.y), b = toScreen(v, m.bbox.x+m.bbox.width, m.bbox.y+m.bbox.height);
+    ctx.strokeStyle = '#fff'; ctx.setLineDash([4,3]); ctx.strokeRect(a.x, a.y, b.x-a.x, b.y-a.y); ctx.setLineDash([]); }
+  // prompts — markers are centred on the exact image coordinate
+  const dot = (p, c) => { const s = toScreen(v, p[0], p[1]); ctx.fillStyle = c; ctx.strokeStyle = '#000'; ctx.beginPath(); ctx.arc(s.x, s.y, 5, 0, 7); ctx.fill(); ctx.stroke(); };
+  S.pos.forEach(p => dot(p, '#3f3')); S.neg.forEach(p => dot(p, '#f33'));
+  const bx = S.box || S.drag?.box;
+  if (bx) { const a = toScreen(v, bx[0], bx[1]), b = toScreen(v, bx[2], bx[3]); ctx.strokeStyle = '#ff0'; ctx.lineWidth = 2; ctx.strokeRect(a.x, a.y, b.x-a.x, b.y-a.y); ctx.lineWidth = 1; }
+}
+
+function doFit() { S.v = fit(S.W, S.H, cv.clientWidth, cv.clientHeight); draw(); }
+function evPos(e) { const r = cv.getBoundingClientRect(); return { sx: e.clientX - r.left, sy: e.clientY - r.top }; }
+
+cv.addEventListener('wheel', (e) => { e.preventDefault(); const { sx, sy } = evPos(e); S.v = zoomAt(S.v, sx, sy, e.deltaY < 0 ? 1.2 : 1/1.2); draw(); }, { passive:false });
+cv.addEventListener('mousedown', (e) => {
+  const { sx, sy } = evPos(e), p = toImage(S.v, sx, sy), pt = [Math.round(p.x*10)/10, Math.round(p.y*10)/10];
+  if (e.button === 1 || S.tool === 'pan') {
+    const movePart = $('#showParts').checked && S.sel && e.button === 0 && e.shiftKey;
+    S.drag = { kind: movePart ? 'part' : 'pan', sx, sy, v: { ...S.v }, o: { ...(S.offsets[S.sel] || {x:0,y:0}) } }; return;
+  }
+  if (S.tool === 'pos') { S.pos.push(pt); draw(); }
+  if (S.tool === 'neg') { S.neg.push(pt); draw(); }
+  if (S.tool === 'box') S.drag = { kind:'box', p0: pt };
+});
+addEventListener('mousemove', (e) => {
+  const { sx, sy } = evPos(e), p = toImage(S.v, sx, sy);
+  if (S.img) $('#hud').textContent = `x ${p.x.toFixed(1)}  y ${p.y.toFixed(1)}  px(${Math.floor(p.x)}, ${Math.floor(p.y)})  zoom ${(S.v.scale*100).toFixed(1)}%`;
+  const d = S.drag; if (!d) return;
+  if (d.kind === 'pan') { S.v = { ...d.v, ox: d.v.ox + sx - d.sx, oy: d.v.oy + sy - d.sy }; draw(); }
+  if (d.kind === 'part') { S.offsets[S.sel] = { x: Math.round(d.o.x + (sx-d.sx)/S.v.scale), y: Math.round(d.o.y + (sy-d.sy)/S.v.scale) }; draw(); }
+  if (d.kind === 'box') { d.box = [Math.min(d.p0[0], p.x), Math.min(d.p0[1], p.y), Math.max(d.p0[0], p.x), Math.max(d.p0[1], p.y)].map(v => Math.round(v)); draw(); }
+});
+addEventListener('mouseup', () => { if (S.drag?.kind === 'box' && S.drag.box) S.box = S.drag.box; S.drag = null; draw(); });
+
+function clearPts() { S.pos = []; S.neg = []; S.box = null; S.cands = []; S.candCanvas = null; $('#cands').innerHTML = ''; draw(); }
+async function segment() {
+  if (!S.pos.length && !S.box) { msg('+점 또는 박스를 먼저 지정하세요'); return; }
+  $('#segBtn').disabled = true; $('#segInfo small').textContent = '처리 중…';
+  try {
+    const r = await (await fetch('/api/segment', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ character:S.ch.id, model:$('#model').value, device:$('#device').value, positive:S.pos, negative:S.neg, box:S.box, crop:$('#crop').checked }) })).json();
+    if (r.error) throw new Error(r.error);
+    S.cands = r.candidates; S.lastSeg = r;
+    $('#cands').innerHTML = r.candidates.map((c, i) => `<button data-i="${i}">후보${i+1} ${c.score.toFixed(3)}</button>`).join('');
+    $('#cands').querySelectorAll('button').forEach(b => b.onclick = () => pickCand(+b.dataset.i));
+    $('#segInfo small').textContent = `${r.model} @ ${r.device} · 로드 ${r.load_s}s · 임베딩 ${r.embed_s}s${r.embed_s===0?' (재사용)':''} · 예측 ${r.predict_s}s · GPU peak ${r.gpu_peak_mib ?? '–'} MiB${r.crop?` · 크롭 ${r.crop}`:''}`;
+    await pickCand(0);
+  } catch (e) { msg(String(e)); $('#segInfo small').textContent = ''; }
+  $('#segBtn').disabled = false;
+}
+async function pickCand(i) {
+  S.candIdx = i; $('#cands').querySelectorAll('button').forEach((b, j) => b.classList.toggle('on', i === j));
+  S.candCanvas = tint(await loadImg('data:image/png;base64,' + S.cands[i].mask), '#00ffd0', 0.5); draw();
+}
+async function savePart() {
+  const id = $('#saveId').value.trim(); if (!id || !S.cands.length) { msg('후보 마스크와 part_id가 필요합니다'); return; }
+  const r = await (await fetch('/api/save-part', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ character:S.ch.id, part_id:id, part_name:id, mask:S.cands[S.candIdx].mask, model:S.lastSeg.model, device:S.lastSeg.device,
+      prompt:{ positive:S.pos, negative:S.neg, box:S.box, crop:S.lastSeg.crop } }) })).json();
+  msg(r.error || ('저장됨: ' + Object.values(r.saved).join('\n')));
+}
+
+$('#char').onchange = (e) => selectChar(e.target.value);
+$('#runA').onchange = buildParts; $('#runB').onchange = draw;
+$('#fitBtn').onclick = doFit;
+$('#z100').onclick = () => { S.v = zoomAt(S.v, cv.clientWidth/2, cv.clientHeight/2, 1/S.v.scale); draw(); };
+['#showOrig','#showMask','#showParts','#origAlpha'].forEach(s => $(s).oninput = draw);
+document.querySelectorAll('[data-bg]').forEach(b => b.onclick = () => { S.bg = b.dataset.bg; document.querySelectorAll('[data-bg]').forEach(x => x.classList.toggle('on', x === b)); draw(); });
+document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => { S.tool = b.dataset.tool; document.querySelectorAll('[data-tool]').forEach(x => x.classList.toggle('on', x === b)); });
+$('#allOn').onclick = () => { S.visible = new Set(S.parts.map(p => p.id)); buildParts(); };
+$('#allOff').onclick = () => { S.visible.clear(); buildParts(); };
+$('#solo').onclick = () => { if (!S.sel) { msg('파츠 이름을 클릭해 먼저 선택하세요'); return; } S.visible = new Set([S.sel]); buildParts(); };
+$('#resetMove').onclick = () => { S.offsets = {}; S.rot = {}; $('#rot').value = 0; $('#rotV').textContent = '0°'; draw(); };
+$('#rot').oninput = (e) => { if (!S.sel) { msg('파츠를 먼저 선택하세요'); return; } S.rot[S.sel] = +e.target.value; $('#rotV').textContent = e.target.value + '°'; draw(); };
+$('#pivot').onchange = (e) => { if (S.sel) { S.pivot[S.sel] = e.target.value; draw(); } };
+['#useRestored', '#showGen', '#showGap'].forEach(s => $(s).oninput = draw);
+$('#segBtn').onclick = segment; $('#clearPts').onclick = clearPts; $('#saveBtn').onclick = savePart;
+addEventListener('resize', draw);
+init().catch(e => msg(String(e), 1e9));
+</script>
+</body>
+</html>

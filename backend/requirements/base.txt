@@ -1,0 +1,23 @@
+# Install torch FIRST from the official index that matches the machine:
+#   NVIDIA (driver >= CUDA 13.0):  pip install torch==2.14.1 torchvision --index-url https://download.pytorch.org/whl/cu130
+#   CPU only / integrated GPU:     pip install torch==2.14.1 torchvision --index-url https://download.pytorch.org/whl/cpu
+# Then: set SAM2_BUILD_CUDA=0 and pip install --no-build-isolation -r base.txt
+numpy
+pillow
+opencv-python-headless
+psutil
+psd-tools
+huggingface_hub
+timm
+pytest
+SAM-2 @ git+https://github.com/facebookresearch/sam2.git
+mobile_sam @ git+https://github.com/ChaoningZhang/MobileSAM.git
+# Phase 4~5: upscale / inpaint
+spandrel
+diffusers
+transformers
+# See-through body-part parser (optional)
+accelerate
+einops
+matplotlib
+requests
